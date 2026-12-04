@@ -709,6 +709,18 @@ Entries:
   model_editor.overlay_clip: Overlay Clip
   model_editor.overlay_clip_tooltip: In the preview, play this clip over the base clip through this mask
   model_editor.remove_mask: Remove Mask
+  model_editor.humanoid: Humanoid
+  model_editor.bone_map: Bone Map
+  model_editor.auto_map_tooltip: Find the humanoid bones again from the bone names
+  model_editor.clear_bone_map: Clear Bone Map
+  model_editor.bone_map_hint: "To play another model's animations on this model, both skeletons need a bone map"
+  model_editor.group_body: Body
+  model_editor.group_left_arm: Left Arm
+  model_editor.group_left_hand: Left Hand
+  model_editor.group_right_arm: Right Arm
+  model_editor.group_right_hand: Right Hand
+  model_editor.group_left_leg: Left Leg
+  model_editor.group_right_leg: Right Leg
   model_editor.parent: Parent
   model_editor.no_selection: "Nothing selected"
   inspector.clip_hint: "Edit this clip's range, loop and events in the model editor"

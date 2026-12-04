@@ -100,6 +100,8 @@ namespace JBro::Icons
     inline constexpr const char* Branch = "\xF3\xB0\x98\xAC"; // F062C source-branch - 가지 채우기
     inline constexpr const char* Eraser = "\xF3\xB0\x87\xBE"; // F01FE eraser - 가중치 지우기
     inline constexpr const char* Speed = "\xF3\xB0\x93\x85"; // F04C5 speedometer - 재생 속도
+    inline constexpr const char* Humanoid = "\xF3\xB0\x8B\xA6"; // F02E6 human - 휴머노이드 뼈 대응표(D-468)
+    inline constexpr const char* AutoMap = "\xF3\xB0\x81\xA8"; // F0068 auto-fix - 이름으로 자동 대응
     inline constexpr const char* SelectAll = "\xF3\xB0\x92\x86"; // F0486 select-all - 코드 전체 선택
 
     // 위의 글리프 전부다. 시험이 이것을 돌며 모두 글꼴 안에 있는지 본다 - 글리프를 더하면 여기에도 더한다.
@@ -111,7 +113,7 @@ namespace JBro::Icons
         Home, FolderPlus, Refresh, Delete, OpenExternal, Menu, ArrowUp, ArrowDown, ChevronRight, ChevronLeft, FileModel, FileMesh, FileMaterial, SameImage,
         Copy, Cut, Paste, SelectAll, Undo, Redo, Play, Stop, Pause, StepFrame,
         ClearLog, AutoScroll, Debug, NoCamera, Save, Question, Solo, LightMarker, CameraMarker, ScriptFunction, ScriptVariable,
-        Bone, Socket, BoneMask, AnimationClip, Event, Branch, Eraser, Speed
+        Bone, Socket, BoneMask, AnimationClip, Event, Branch, Eraser, Speed, Humanoid, AutoMap
     };
 
     // 아이콘 글꼴이 덮는 유니코드 범위다. 글꼴을 합칠 때 이 범위만 아이콘 글꼴에서 가져온다.

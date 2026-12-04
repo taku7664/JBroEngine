@@ -16,6 +16,8 @@
 #include <JBro/Framework3D/Component/MeshRenderer3D.h>
 #include <JBro/Framework3D/Component/Transform3D.h>
 #include <JBro/Framework3DSystem/Animation/AnimationPose.h>
+#include <JBro/Framework3DSystem/Animation/AnimationRetarget.h>
+#include <JBro/Framework3DSystem/Animation/HumanoidProfile.h>
 #include <JBro/Framework3DSystem/System/Animation3DSystem.h>
 #include <JBro/Framework3DSystem/System/BoneAttachment3DSystem.h>
 #include <JBro/Framework3DSystem/System/Transform3DSystem.h>
@@ -1064,6 +1066,383 @@ namespace
         fs::remove_all(root);
     }
 
+
+    // ---- 뼈대 공유와 리타기팅(D-468) ----
+
+    JBro::ModelBone MakeBone(const char* name, JBro::Int32 parent, JBro::Vector3 position, JBro::Quaternion rotation = {})
+    {
+        JBro::ModelBone bone;
+        bone.name = name;
+        bone.parent = parent;
+        bone.position = position;
+        bone.rotation = rotation;
+        return bone;
+    }
+
+    JBro::Quaternion AxisAngle(JBro::Vector3 axis, JBro::Float degrees)
+    {
+        return JBro::FromAxisAngle(axis, JBro::Radian(degrees * 3.14159265f / 180.0f));
+    }
+
+    std::string MappedTo(const JBro::ModelSkeleton& skeleton, const JBro::Array<JBro::ModelBoneMapping>& map, const char* profile)
+    {
+        const JBro::Int32 bone = JBro::FindMappedBone(skeleton, map, profile);
+        return bone >= 0 ? std::string(skeleton.bones[static_cast<std::size_t>(bone.Get())].name) : std::string();
+    }
+
+    // **자동 맞추기**: Mixamo 와 언리얼 마네킹의 흔한 이름을 프로필 뼈로 잇는다. 척추는 엉덩이와 목 사이 사슬을 나누고, 손가락은 뿌리 쪽부터 세 마디이며,
+    // 끝 뼈(`HeadTop_End`·`LeftToe_End`·`Index4`)·비틀림·IK·손바닥뼈는 고르지 않는다.
+    void TestAutoMapFindsCommonRigNames()
+    {
+        JBro::ModelSkeleton mixamo;
+        const char* names[] = {"mixamorig:Hips", "mixamorig:Spine", "mixamorig:Spine1", "mixamorig:Spine2", "mixamorig:Neck", "mixamorig:Head",
+            "mixamorig:HeadTop_End", "mixamorig:LeftShoulder", "mixamorig:LeftArm", "mixamorig:LeftForeArm", "mixamorig:LeftHand",
+            "mixamorig:LeftHandThumb1", "mixamorig:LeftHandThumb2", "mixamorig:LeftHandThumb3", "mixamorig:LeftHandThumb4",
+            "mixamorig:LeftHandIndex1", "mixamorig:LeftHandIndex2", "mixamorig:LeftHandIndex3", "mixamorig:LeftHandIndex4",
+            "mixamorig:RightShoulder", "mixamorig:RightArm", "mixamorig:RightForeArm", "mixamorig:RightHand",
+            "mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot", "mixamorig:LeftToeBase", "mixamorig:LeftToe_End",
+            "mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot", "mixamorig:RightToeBase"};
+        const JBro::Int32 parents[] = {-1, 0, 1, 2, 3, 4, 5, 3, 7, 8, 9, 10, 11, 12, 13, 10, 15, 16, 17, 3, 19, 20, 21, 0, 23, 24, 25, 26, 0, 28, 29, 30};
+        for (std::size_t bone = 0; bone < std::size(names); ++bone)
+        {
+            mixamo.bones.Add(MakeBone(names[bone], parents[bone], {0.0f, 0.1f, 0.0f}));
+        }
+        JBro::Array<JBro::ModelBoneMapping> map;
+        JBro::AutoMapHumanoid(mixamo, map);
+        Check(map.Size() == 28, "a Mixamo rig maps 28 profile bones (six down the middle, four per arm, three each for a thumb and an index finger, four per leg)");
+        Check(MappedTo(mixamo, map, "Hips") == "mixamorig:Hips" && MappedTo(mixamo, map, "Spine") == "mixamorig:Spine"
+                && MappedTo(mixamo, map, "Chest") == "mixamorig:Spine1" && MappedTo(mixamo, map, "UpperChest") == "mixamorig:Spine2"
+                && MappedTo(mixamo, map, "Neck") == "mixamorig:Neck" && MappedTo(mixamo, map, "Head") == "mixamorig:Head",
+            "the spine chain between the hips and the neck splits into Spine, Chest and UpperChest");
+        Check(MappedTo(mixamo, map, "LeftUpperArm") == "mixamorig:LeftArm" && MappedTo(mixamo, map, "LeftLowerArm") == "mixamorig:LeftForeArm"
+                && MappedTo(mixamo, map, "RightHand") == "mixamorig:RightHand" && MappedTo(mixamo, map, "LeftUpperLeg") == "mixamorig:LeftUpLeg"
+                && MappedTo(mixamo, map, "LeftLowerLeg") == "mixamorig:LeftLeg" && MappedTo(mixamo, map, "RightToes") == "mixamorig:RightToeBase",
+            "arm and leg words map with the side taken from Left and Right");
+        Check(MappedTo(mixamo, map, "LeftThumbMetacarpal") == "mixamorig:LeftHandThumb1" && MappedTo(mixamo, map, "LeftThumbDistal") == "mixamorig:LeftHandThumb3"
+                && MappedTo(mixamo, map, "LeftIndexProximal") == "mixamorig:LeftHandIndex1" && MappedTo(mixamo, map, "LeftIndexDistal") == "mixamorig:LeftHandIndex3",
+            "fingers take three joints from the root, and the end bone is left out");
+        Check(JBro::FindMappedProfile(map, "mixamorig:LeftForeArm") == "LeftLowerArm" && JBro::FindMappedProfile(map, "mixamorig:HeadTop_End").empty(),
+            "a bone looks up its profile name, and an end bone has none");
+
+        JBro::ModelSkeleton mannequin;
+        const char* ueNames[] = {"root", "pelvis", "spine_01", "spine_02", "spine_03", "spine_04", "spine_05", "neck_01", "neck_02", "head",
+            "clavicle_l", "upperarm_l", "upperarm_twist_01_l", "lowerarm_l", "hand_l", "index_metacarpal_l", "index_01_l", "index_02_l", "index_03_l",
+            "thigh_l", "calf_l", "calf_twist_01_l", "foot_l", "ball_l", "ik_foot_root", "ik_foot_l"};
+        const JBro::Int32 ueParents[] = {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 6, 10, 11, 11, 13, 14, 15, 16, 17, 1, 19, 20, 20, 22, 0, 24};
+        for (std::size_t bone = 0; bone < std::size(ueNames); ++bone)
+        {
+            mannequin.bones.Add(MakeBone(ueNames[bone], ueParents[bone], {0.0f, 0.1f, 0.0f}));
+        }
+        JBro::AutoMapHumanoid(mannequin, map);
+        Check(MappedTo(mannequin, map, "Root") == "root" && MappedTo(mannequin, map, "Hips") == "pelvis" && MappedTo(mannequin, map, "Spine") == "spine_01"
+                && MappedTo(mannequin, map, "Chest") == "spine_03" && MappedTo(mannequin, map, "UpperChest") == "spine_05"
+                && MappedTo(mannequin, map, "Neck") == "neck_01" && MappedTo(mannequin, map, "Head") == "head",
+            "the mannequin's five spine bones spread over Spine, Chest and UpperChest, and the root above the pelvis is Root");
+        Check(MappedTo(mannequin, map, "LeftShoulder") == "clavicle_l" && MappedTo(mannequin, map, "LeftUpperArm") == "upperarm_l"
+                && MappedTo(mannequin, map, "LeftLowerArm") == "lowerarm_l" && MappedTo(mannequin, map, "LeftIndexProximal") == "index_01_l"
+                && MappedTo(mannequin, map, "LeftLowerLeg") == "calf_l" && MappedTo(mannequin, map, "LeftToes") == "ball_l",
+            "suffix sides map, and twist, metacarpal and IK bones are skipped");
+        Check(JBro::FindMappedProfile(map, "ik_foot_l").empty() && JBro::FindMappedProfile(map, "upperarm_twist_01_l").empty(),
+            "helper bones stay out of the map");
+        Check(JBro::FindHumanoidBone("LeftLittleDistal") == 28 && JBro::HumanoidBoneName(55) == "RightToes" && JBro::FindHumanoidBone("Tail") == -1,
+            "the profile has Godot's 56 bones in order");
+    }
+
+    // 쉬는 자세로 뼈의 모델 자리를 짓는다.
+    void PoseModel(const JBro::ModelSkeleton& skeleton, const JBro::Array<JBro::BonePose>& pose, JBro::Array<JBro::Vector3>& positions)
+    {
+        JBro::Array<JBro::Matrix4x4> model;
+        model.Resize(skeleton.bones.Size());
+        JBro::ComputeBoneMatrices(skeleton, pose, model);
+        positions.Resize(skeleton.bones.Size());
+        for (std::size_t bone = 0; bone < skeleton.bones.Size(); ++bone)
+        {
+            positions[bone] = Apply(model[bone], {0.0f, 0.0f, 0.0f});
+        }
+    }
+
+    JBro::Vector3 Direction(const JBro::Array<JBro::Vector3>& positions, std::size_t from, std::size_t to)
+    {
+        return JBro::Normalize(JBro::Subtract(positions[to], positions[from]));
+    }
+
+    // **리타기팅의 셈**: 원본은 T 자세(팔이 +X), 대상은 두 배 큰 A 자세(팔이 45 도 아래)에 팔 뼈의 축이 X 둘레로 90 도 돌아 있다(뼈 롤이 다르다).
+    // 클립은 1 초에 원본 위팔을 Z 둘레로 90 도 올리고 엉덩이를 x 1 옮긴다. 쉬면 대상 팔도 수평이고(쉬는 자세 맞추기), 1 초에 대상 팔이 곧게 위를 가리키며,
+    // 엉덩이는 키의 비(2 배)만큼 x 2 옮긴다. 같은 뼈대로 옮기면 그냥 뽑은 것과 같다.
+    void TestRetargetAlignsRestPosesAndCarriesMotion()
+    {
+        JBro::ModelSkeleton source;
+        source.bones.Add(MakeBone("Hips", -1, {0.0f, 1.0f, 0.0f}));
+        source.bones.Add(MakeBone("Spine", 0, {0.0f, 0.2f, 0.0f}));
+        source.bones.Add(MakeBone("LeftUpperArm", 1, {0.2f, 0.3f, 0.0f}));
+        source.bones.Add(MakeBone("LeftLowerArm", 2, {0.3f, 0.0f, 0.0f}));
+        source.bones.Add(MakeBone("LeftHand", 3, {0.25f, 0.0f, 0.0f}));
+        JBro::Array<JBro::ModelBoneMapping> sourceMap;
+        for (const char* name : {"Hips", "Spine", "LeftUpperArm", "LeftLowerArm", "LeftHand"})
+        {
+            sourceMap.Add(JBro::ModelBoneMapping{JBro::String(name), JBro::String(name)});
+        }
+        JBro::ModelSkeleton target;
+        target.bones.Add(MakeBone("pelvis", -1, {0.0f, 2.0f, 0.0f}));
+        target.bones.Add(MakeBone("spine_01", 0, {0.0f, 0.4f, 0.0f}));
+        target.bones.Add(MakeBone("upperarm_l", 1, {0.4f, 0.6f, 0.0f},
+            JBro::Multiply(AxisAngle({0.0f, 0.0f, 1.0f}, -45.0f), AxisAngle({1.0f, 0.0f, 0.0f}, 90.0f))));
+        target.bones.Add(MakeBone("lowerarm_l", 2, {0.6f, 0.0f, 0.0f}));
+        target.bones.Add(MakeBone("hand_l", 3, {0.5f, 0.0f, 0.0f}));
+        JBro::Array<JBro::ModelBoneMapping> targetMap;
+        const char* targetNames[] = {"pelvis", "spine_01", "upperarm_l", "lowerarm_l", "hand_l"};
+        const char* profiles[] = {"Hips", "Spine", "LeftUpperArm", "LeftLowerArm", "LeftHand"};
+        for (std::size_t at = 0; at < 5; ++at)
+        {
+            targetMap.Add(JBro::ModelBoneMapping{JBro::String(profiles[at]), JBro::String(targetNames[at])});
+        }
+
+        JBro::ModelAnimation clip;
+        clip.duration = 1.0f;
+        JBro::ModelAnimationTrack raise;
+        raise.bone = "LeftUpperArm";
+        raise.path = JBro::ModelTrackPath::Rotation;
+        raise.times.Add(0.0f);
+        raise.times.Add(1.0f);
+        const JBro::Quaternion up = AxisAngle({0.0f, 0.0f, 1.0f}, 90.0f);
+        for (JBro::Float value : {0.0f, 0.0f, 0.0f, 1.0f})
+        {
+            raise.values.Add(value);
+        }
+        for (JBro::Float value : {up.x, up.y, up.z, up.w})
+        {
+            raise.values.Add(value);
+        }
+        clip.tracks.Add(raise);
+        JBro::ModelAnimationTrack move;
+        move.bone = "Hips";
+        move.path = JBro::ModelTrackPath::Position;
+        move.times.Add(0.0f);
+        move.times.Add(1.0f);
+        for (JBro::Float value : {0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f})
+        {
+            move.values.Add(value);
+        }
+        clip.tracks.Add(move);
+
+        JBro::RetargetBinding binding;
+        Check(JBro::BindRetarget(source, sourceMap, target, targetMap, clip, binding) && binding.active, "two mapped skeletons bind for retargeting");
+        Check(Near(binding.heightRatio, 2.0f), "the target's hips stand twice as high");
+        JBro::Array<JBro::BonePose> pose;
+        pose.Resize(target.bones.Size());
+        JBro::Array<JBro::Vector3> positions;
+
+        JBro::MakeRestPose(target, pose);
+        PoseModel(target, pose, positions);
+        Check(NearPoint(Direction(positions, 2, 3), JBro::Normalize(JBro::Vector3{1.0f, -1.0f, 0.0f})), "the target's own rest pose holds its arm 45 degrees down");
+        JBro::SampleRetargeted(clip, binding, 0.0f, pose);
+        PoseModel(target, pose, positions);
+        Check(NearPoint(Direction(positions, 2, 3), {1.0f, 0.0f, 0.0f}) && NearPoint(Direction(positions, 3, 4), {1.0f, 0.0f, 0.0f}),
+            "at the source's rest the target arm is level like the source's T pose - the A pose difference is aligned away");
+        Check(NearPoint(positions[0], {0.0f, 2.0f, 0.0f}), "and the hips stay where they rest");
+
+        JBro::MakeRestPose(target, pose);
+        JBro::SampleRetargeted(clip, binding, 1.0f, pose);
+        PoseModel(target, pose, positions);
+        Check(NearPoint(Direction(positions, 2, 3), {0.0f, 1.0f, 0.0f}) && NearPoint(Direction(positions, 3, 4), {0.0f, 1.0f, 0.0f}),
+            "raised 90 degrees, the target arm points straight up although its bone axis is rolled differently");
+        Check(NearPoint(positions[0], {2.0f, 2.0f, 0.0f}), "the hips move twice as far, scaled by the height ratio");
+        Check(Near(JBro::Length(JBro::Subtract(positions[3], positions[2])), 0.6f), "the target keeps its own bone lengths");
+
+        // 같은 뼈대로 옮기면 그냥 뽑은 것과 같다.
+        JBro::RetargetBinding same;
+        Check(JBro::BindRetarget(source, sourceMap, source, sourceMap, clip, same), "a skeleton binds to itself");
+        JBro::Array<JBro::BonePose> direct;
+        direct.Resize(source.bones.Size());
+        JBro::Array<JBro::BonePose> moved;
+        moved.Resize(source.bones.Size());
+        JBro::MakeRestPose(source, direct);
+        JBro::MakeRestPose(source, moved);
+        JBro::Array<JBro::Int32> tracks;
+        JBro::BindClipTracks(source, clip, tracks);
+        JBro::SampleClip(clip, tracks, 0.4f, direct);
+        JBro::SampleRetargeted(clip, same, 0.4f, moved);
+        JBro::Array<JBro::Vector3> directPositions;
+        JBro::Array<JBro::Vector3> movedPositions;
+        PoseModel(source, direct, directPositions);
+        PoseModel(source, moved, movedPositions);
+        for (std::size_t bone = 0; bone < source.bones.Size(); ++bone)
+        {
+            Check(NearPoint(directPositions[bone], movedPositions[bone]), "retargeting onto the same skeleton matches plain sampling");
+        }
+        JBro::RetargetBinding unmapped;
+        Check(false == JBro::BindRetarget(source, {}, target, targetMap, clip, unmapped) && false == unmapped.active,
+            "without a map on both sides there is no retargeting");
+    }
+
+    // 모델 메타의 뼈대 항목에 휴머노이드 대응표를 적는다(D-468).
+    void WriteBoneMap(const fs::path& metaPath, const JBro::AssetId& skeleton, const JBro::Array<JBro::ModelBoneMapping>& map)
+    {
+        std::string text;
+        {
+            std::ifstream in(metaPath, std::ios::binary);
+            text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        }
+        JBro::AssetMetaFile meta;
+        JBro::AssetMetaError error;
+        Check(JBro::ParseAssetMetaFile(text.c_str(), text.size(), meta, error), "the model meta reads");
+        JBro::Bool found = false;
+        for (JBro::AssetSubEntry& entry : meta.subAssets)
+        {
+            if (entry.id == skeleton)
+            {
+                entry.boneMap = map;
+                found = true;
+            }
+        }
+        Check(found, "the skeleton has an entry in the model meta");
+        const JBro::String written = JBro::FormatAssetMetaFile(meta);
+        Check(written.find("BoneMap:") != JBro::String::npos, "the bone map is written under the skeleton");
+        std::ofstream out(metaPath, std::ios::binary | std::ios::trunc);
+        out.write(written.data(), static_cast<std::streamsize>(written.size()));
+    }
+
+    // **다른 모델의 메시와 클립**(D-468): `other.gltf` 는 시험 모델에서 `Spine` 만 `Back` 으로 바꾼 것이다. 애니메이터는 `walker` 의 뼈대로 선다.
+    // (1) 대응표가 없으면: 다른 뼈대의 메시는 이름이 같은 Hip 만 잇고 Back 은 Hip 을 따르며, 다른 모델의 클립은 Back 트랙이 닿을 뼈가 없어 Spine 이 쉰다.
+    // (2) 두 뼈대에 대응표(Back = Spine)를 적고 다시 읽으면: 메시의 Back 이 Spine 을 따르고, 클립은 리타기팅으로 Spine 을 1 초에 90 도 돌리며 Hip 을 y 2 로 옮긴다.
+    void TestAnotherModelsMeshAndClipFollowTheAnimator()
+    {
+        const fs::path root = fs::temp_directory_path() / L"JBroRetargetProbe·리타";
+        fs::remove_all(root);
+        fs::create_directories(root / "Art");
+        const std::string gltf = TestModels::SkinnedGltf();
+        {
+            std::ofstream out(root / "Art" / "walker.gltf", std::ios::binary);
+            out.write(gltf.data(), static_cast<std::streamsize>(gltf.size()));
+        }
+        {
+            std::string other = gltf;
+            const std::string from = "{\"name\":\"Spine\"";
+            const std::size_t at = other.find(from);
+            Check(at != std::string::npos, "the test model names its Spine node");
+            other.replace(at, from.size(), "{\"name\":\"Back\"");
+            std::ofstream out(root / "Art" / "other.gltf", std::ios::binary);
+            out.write(other.data(), static_cast<std::streamsize>(other.size()));
+        }
+        JBro::JMemoryContext memory;
+        JBro::WindowsPlatform platform;
+        Check(platform.Initialize(memory), "the platform initializes");
+        const std::u8string rootText = root.generic_u8string();
+        const JBro::String rootPath(reinterpret_cast<const char*>(rootText.data()), rootText.size());
+        JBro::AssetRegistry registry;
+        JBro::AssetScanOptions options;
+        options.createMissingMeta = true;
+        JBro::AssetScanReport report;
+        Check(registry.Scan(platform, rootPath.c_str(), options, report), "the folder scans");
+        struct Ids
+        {
+            JBro::AssetId mesh;
+            JBro::AssetId skeleton;
+            JBro::AssetId clip;
+        };
+        const auto idsOf = [&registry](const char* path)
+        {
+            Ids ids;
+            JBro::Array<JBro::AssetId> owned;
+            registry.CollectOwned(registry.FindByPath(path)->id, owned);
+            for (const JBro::AssetId& id : owned)
+            {
+                const JBro::AssetType type = registry.Find(id)->type;
+                ids.mesh = type == JBro::AssetType::Mesh ? id : ids.mesh;
+                ids.skeleton = type == JBro::AssetType::Skeleton ? id : ids.skeleton;
+                ids.clip = type == JBro::AssetType::AnimationClip ? id : ids.clip;
+            }
+            return ids;
+        };
+        const Ids walker = idsOf("Art/walker.gltf");
+        const Ids other = idsOf("Art/other.gltf");
+        JBro::ModelClipSettings once;
+        once.loop = false;
+        WriteClipSettings(root / "Art" / "other.gltf.jmeta", other.clip, once);
+
+        JBro::AssetSystem assets;
+        Check(assets.Initialize(memory), "the asset system initializes");
+        assets.Bind(platform, registry, rootPath.c_str());
+        JBro::Canvas canvas(JBro::CreateDefaultAllocator());
+        JBro::Object::GameObject* character = canvas.CreateObject("character");
+        JBro::Object::GameObject* body = canvas.CreateObject("body");
+        canvas.AttachComponent<JBro::Component::Transform3D>(character);
+        canvas.AttachComponent<JBro::Component::Transform3D>(body);
+        body->SetParent(character);
+        auto* animator = canvas.AttachComponent<JBro::Component::Animator3D>(character);
+        auto* renderer = canvas.AttachComponent<JBro::Component::MeshRenderer3D>(body);
+        animator->skeleton = assets.Load(walker.skeleton);
+        renderer->mesh = assets.Load(other.mesh);
+        const JBro::AssetHandle otherClip = assets.Load(other.clip);
+        const JBro::AnimationClipData* clipData = assets.GetAnimationClip(otherClip);
+        Check(clipData != nullptr && clipData->skeleton == other.skeleton && clipData->skeletonAsset.generation != 0,
+            "a clip holds the skeleton of its own model");
+        const JBro::MeshData* mesh = assets.GetMesh(renderer->mesh);
+        Check(mesh != nullptr && mesh->skeleton == other.skeleton, "the mesh is bound to the other model's skeleton");
+
+        JBro::System::Animation3DSystem system;
+        system.SetAssets(&assets);
+        system.Initialize(canvas);
+        system.Update(canvas, 0.0f);
+        const JBro::InstanceId instance = animator->GetInstanceId();
+        const JBro::System::Animation3DSystem::State* state = system.FindState(instance);
+        Check(state != nullptr && state->boneCount == 2, "the animator stands on the walker's skeleton");
+        Check(system.Play(instance, 0, otherClip), "the other model's clip plays");
+        system.Update(canvas, 1.0f);
+        Check(false == state->layers[0].retarget.active && Near(state->pose[1].rotation.z, 0.0f) && Near(state->pose[0].position.y, 2.0f),
+            "without bone maps the clip binds by name: Hip moves but the Back track finds no bone, so Spine rests");
+        const JBro::Array<JBro::Matrix4x4>* palette = system.FindSkinMatrices(instance, mesh->skeletonAsset);
+        const JBro::SkeletonData* otherSkeleton = assets.GetSkeleton(mesh->skeletonAsset);
+        Check(palette != nullptr && palette != system.FindSkinMatrices(instance) && palette->Size() == 2 && otherSkeleton != nullptr,
+            "a mesh on another skeleton gets its own matrices");
+        const auto nearMatrix = [](const JBro::Matrix4x4& a, const JBro::Matrix4x4& b)
+        {
+            for (std::size_t at = 0; at < 16; ++at)
+            {
+                if (false == Near(a.values[at], b.values[at]))
+                {
+                    return false;
+                }
+            }
+            return true;
+        };
+        const JBro::Int32 otherHip = JBro::FindBone(otherSkeleton->skeleton, "Hip");
+        const JBro::Int32 otherBack = JBro::FindBone(otherSkeleton->skeleton, "Back");
+        Check(otherHip >= 0 && otherBack >= 0, "the other skeleton has Hip and Back");
+        const JBro::Matrix4x4 hipFollows = JBro::MultiplyMatrix4x4(state->model[0],
+            otherSkeleton->skeleton.bones[static_cast<std::size_t>(otherHip.Get())].inverseBind);
+        Check(nearMatrix((*palette)[static_cast<std::size_t>(otherHip.Get())], hipFollows), "Hip follows the animator's Hip by name");
+        Check(nearMatrix((*palette)[static_cast<std::size_t>(otherBack.Get())], hipFollows),
+            "Back, which the animator does not have, rides rigidly on its nearest linked ancestor Hip");
+
+        JBro::Array<JBro::ModelBoneMapping> walkerMap;
+        walkerMap.Add(JBro::ModelBoneMapping{JBro::String("Hips"), JBro::String("Hip")});
+        walkerMap.Add(JBro::ModelBoneMapping{JBro::String("Spine"), JBro::String("Spine")});
+        JBro::Array<JBro::ModelBoneMapping> otherMap;
+        otherMap.Add(JBro::ModelBoneMapping{JBro::String("Hips"), JBro::String("Hip")});
+        otherMap.Add(JBro::ModelBoneMapping{JBro::String("Spine"), JBro::String("Back")});
+        WriteBoneMap(root / "Art" / "walker.gltf.jmeta", walker.skeleton, walkerMap);
+        WriteBoneMap(root / "Art" / "other.gltf.jmeta", other.skeleton, otherMap);
+        Check(assets.ReloadAllInPlace() > 0, "the loaded assets reload in place");
+        Check(assets.GetSkeleton(mesh->skeletonAsset)->boneMap.Size() == 2, "the reloaded skeleton carries its bone map");
+        Check(system.Play(instance, 0, otherClip), "the clip plays again from the start");
+        system.Update(canvas, 1.0f);
+        state = system.FindState(instance);
+        Check(state->layers[0].retarget.active, "with bone maps on both skeletons the other model's clip is retargeted");
+        Check(Near(state->pose[1].rotation.z, 0.70711f) && Near(state->pose[0].position.y, 2.0f),
+            "through the map, Back's track turns the animator's Spine 90 degrees and Hip rises to y 2");
+        palette = system.FindSkinMatrices(instance, assets.GetMesh(renderer->mesh)->skeletonAsset);
+        otherSkeleton = assets.GetSkeleton(assets.GetMesh(renderer->mesh)->skeletonAsset);
+        Check(palette != nullptr && nearMatrix((*palette)[static_cast<std::size_t>(otherBack.Get())],
+                  JBro::MultiplyMatrix4x4(state->model[1], otherSkeleton->skeleton.bones[static_cast<std::size_t>(otherBack.Get())].inverseBind)),
+            "and the mesh's Back now follows the animator's Spine through the map");
+
+        system.Shutdown(canvas);
+        assets.Shutdown();
+        platform.Shutdown();
+        fs::remove_all(root);
+    }
+
 }
 
 JBro::Int32 RunAnimation3DTests()
@@ -1074,6 +1453,9 @@ JBro::Int32 RunAnimation3DTests()
     JBRO_CASE(TestUpperLayerSettingsAndNamedMasks());
     JBRO_CASE(TestABoneAttachmentFollowsItsSocket());
     JBRO_CASE(TestClipSettingsCropLoopAndEvents());
+    JBRO_CASE(TestAutoMapFindsCommonRigNames());
+    JBRO_CASE(TestRetargetAlignsRestPosesAndCarriesMotion());
+    JBRO_CASE(TestAnotherModelsMeshAndClipFollowTheAnimator());
     std::cout << "Animation 3D tests passed.\n";
     return 0;
 }

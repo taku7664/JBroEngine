@@ -4,6 +4,7 @@
 #include <JBro/Canvas/GameSystem.h>
 #include <JBro/Framework3D/System/IAnimation3DSystem.h>
 #include <JBro/Framework3DSystem/Animation/AnimationPose.h>
+#include <JBro/Framework3DSystem/Animation/AnimationRetarget.h>
 #include <JBro/Runtime/Component.h>
 #include <JBro/Runtime/TextStore.h>
 #include <JBro/Types/Array.h>
@@ -12,6 +13,7 @@
 #include <JBro/Types/Int.h>
 #include <JBro/Types/Math3D.h>
 #include <JBro/Types/Matrix4x4.h>
+#include <JBro/Types/SafePtr.h>
 #include <JBro/Types/String.h>
 #include <JBro/Types/Table.h>
 #include <JBro/Types/UInt.h>
@@ -83,6 +85,10 @@ namespace JBro::System
             Int32 clipIndex = -1;
             UInt32 clipGeneration = 0;
             Array<Int32> tracks;
+            // 다른 뼈대에서 만든 클립이면 리타기팅 묶음이다(D-468, `active` 면 `tracks` 대신 이것으로 뽑는다).
+            RetargetBinding retarget;
+            // 클립이 만들어진 뼈대의 세대다 - 그 뼈대의 대응표가 바뀌면(제자리 재로드) 다시 묶는다.
+            UInt32 sourceGeneration = 0;
             Float time = 0.0f;
             Float weight = 1.0f;
             Float speed = 1.0f;
@@ -100,9 +106,26 @@ namespace JBro::System
             AssetHandle fromClip;
             UInt32 fromGeneration = 0;
             Array<Int32> fromTracks;
+            RetargetBinding fromRetarget;
+            UInt32 fromSourceGeneration = 0;
             Float fromTime = 0.0f;
             Float fade = 0.0f;
             Float fadeElapsed = 0.0f;
+        };
+
+        // **애니메이터와 다른 뼈대의 스킨 메시가 쓰는 스키닝 행렬**(D-468, 뼈대 공유)이다. 메시의 뼈를 이름(같은 이름이 없으면 두 뼈대의 대응표)으로
+        // 애니메이터의 뼈에 잇는다. 이어지지 않는 뼈는 가장 가까운 이어진 조상을 그 조상의 바인드 자리 기준으로 따르고(정점이 찢어지지 않는다), 조상도 없으면 바인드 자세다.
+        // 메시가 처음 물을 때 한 번 잡고, 자세가 새로 셈해질 때만 다시 셈한다. 렌더 추출이 행렬 주소를 들고 있으므로 하나씩 따로 잡는다(배열이 늘어도 주소가 산다).
+        struct MeshPalette
+        {
+            AssetHandle skeleton;
+            UInt32 skeletonGeneration = 0;
+            UInt32 targetGeneration = 0;
+            UInt32 poseSerial = 0;
+            // 메시 뼈 → 애니메이터 뼈(-1 이면 단위 행렬)와 역바인드를 쓸 메시 뼈.
+            Array<Int32> animatorBone;
+            Array<Int32> bindBone;
+            Array<Matrix4x4> skin;
         };
 
         struct State
@@ -121,6 +144,9 @@ namespace JBro::System
             Array<BonePose> blend;
             Array<Matrix4x4> model;
             Array<Matrix4x4> skin;
+            // 자세를 셈할 때마다 오른다(다른 뼈대 메시의 행렬을 다시 셈할지 가른다).
+            UInt32 poseSerial = 0;
+            Array<OwnerPtr<MeshPalette>> meshPalettes;
             // 스크립트가 찾은 소켓(D-460). `FindSocket` 이 더한다 - 프레임 경로가 아니다.
             Array<ScriptSocket> scriptSockets;
             // 마지막으로 건 위 레이어(1..3) 칸이다(D-464). 칸이 이것과 달라질 때만 다시 건다 - 그 사이 스크립트가 바꾼 것은 산다.
@@ -147,6 +173,9 @@ namespace JBro::System
         State* FindState(InstanceId animator);
         // 그 애니메이터의 스키닝 행렬(뼈마다 하나)이다. 뼈대가 서지 않았으면 null.
         const Array<Matrix4x4>* FindSkinMatrices(InstanceId animator) const;
+        // 그 뼈대(`meshSkeleton`)로 바인드된 스킨 메시가 쓸 행렬이다(D-468). 애니메이터와 같은 뼈대이거나 비었으면 위의 것과 같고,
+        // 다르면 이름·대응표로 이은 행렬이다(처음 물을 때 잇는 표를 한 번 짓는다). 뼈대가 서지 않았으면 null.
+        const Array<Matrix4x4>* FindSkinMatrices(InstanceId animator, AssetHandle meshSkeleton);
 
         // **스크립트가 부르는 조작**(1 단계의 스크립트 핸들이 이것을 부른다). 레이어 번호가 넘치거나 클립이 비면 거짓이다.
         // 반복은 클립이 정한다(D-462).
@@ -201,7 +230,11 @@ namespace JBro::System
         // 모은 이벤트를 애니메이터 오브젝트의 스크립트에 부른다. 갱신 끝에 한 번이다.
         void DispatchEvents(Canvas& canvas);
         Bool Prepare(State& state, AssetHandle skeleton);
-        Bool BindLayerClip(const State& state, AssetHandle clip, UInt32& generation, Array<Int32>& tracks);
+        // 클립을 그 상태의 뼈대에 묶는다. 다른 뼈대에서 만든 클립이고 두 뼈대 모두 대응표가 있으면 리타기팅으로(D-468), 아니면 뼈 이름으로 묶는다(D-451).
+        Bool BindLayerClip(const State& state, AssetHandle clip, UInt32& generation, Array<Int32>& tracks, RetargetBinding& retarget,
+            UInt32& sourceGeneration);
+        // 클립이 만들어진 뼈대의 세대다. 없으면 0.
+        UInt32 SourceSkeletonGeneration(const AnimationClipData& clip) const;
         void Evaluate(State& state, const Component::Animator3D& animator, Float deltaTime);
 
         AssetSystem* m_assets = nullptr;

@@ -708,6 +708,18 @@ Entries:
   model_editor.overlay_clip: 겹칠 클립
   model_editor.overlay_clip_tooltip: 미리보기에서 이 클립을 이 마스크로 바탕 클립 위에 겹쳐 재생합니다
   model_editor.remove_mask: 마스크 삭제
+  model_editor.humanoid: 휴머노이드
+  model_editor.bone_map: 뼈 대응표
+  model_editor.auto_map_tooltip: 뼈 이름을 보고 휴머노이드 뼈를 다시 찾아 채웁니다
+  model_editor.clear_bone_map: 대응 모두 지우기
+  model_editor.bone_map_hint: "다른 모델의 애니메이션을 이 모델에 쓰려면 두 모델의 뼈대 모두 대응표가 있어야 합니다"
+  model_editor.group_body: 몸통
+  model_editor.group_left_arm: 왼팔
+  model_editor.group_left_hand: 왼손
+  model_editor.group_right_arm: 오른팔
+  model_editor.group_right_hand: 오른손
+  model_editor.group_left_leg: 왼다리
+  model_editor.group_right_leg: 오른다리
   model_editor.parent: 부모
   model_editor.no_selection: "선택한 항목이 없습니다"
   model_editor.strip_tooltip: "두 번 누르면 이 시간에 이벤트를 추가합니다. 표식을 끌어 옮깁니다"

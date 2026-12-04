@@ -7,6 +7,7 @@
 #include <JBro/Framework3D/Component/MeshRenderer3D.h>
 #include <JBro/Framework3D/Component/Transform3D.h>
 #include <JBro/Framework3D/Scripting/GameScript.h>
+#include <JBro/Framework3DSystem/Animation/HumanoidProfile.h>
 #include <JBro/Framework3DSystem/Math3DMatrix.h>
 #include <JBro/Core/Log.h>
 #include <JBro/Runtime/GameObject.h>
@@ -33,6 +34,19 @@ namespace JBro::System
         Bool SameHandle(AssetHandle left, AssetHandle right)
         {
             return left.index == right.index && left.generation == right.generation;
+        }
+
+        // 묶은 대로 뽑는다 - 리타기팅이면 원본 뼈대로 뽑아 옮기고(D-468), 아니면 트랙이 닿는 뼈를 덮어쓴다.
+        void SampleBound(const AnimationClipData& clip, const Array<Int32>& tracks, RetargetBinding& retarget, Float time, Array<BonePose>& pose)
+        {
+            if (retarget.active)
+            {
+                SampleRetargeted(clip.animation, retarget, time, pose);
+            }
+            else
+            {
+                SampleClip(clip.animation, tracks, time, pose);
+            }
         }
 
         Bool SameText(const String& text, std::string_view name)
@@ -130,6 +144,98 @@ namespace JBro::System
         return state != nullptr && state->boneCount > 0 ? &state->skin : nullptr;
     }
 
+    const Array<Matrix4x4>* Animation3DSystem::FindSkinMatrices(InstanceId animator, AssetHandle meshSkeleton)
+    {
+        State* state = FindState(animator);
+        if (state == nullptr || state->boneCount == 0 || m_assets == nullptr)
+        {
+            return nullptr;
+        }
+        const SkeletonData* target = m_assets->GetSkeleton(state->skeleton);
+        const SkeletonData* mesh = meshSkeleton.generation != 0 ? m_assets->GetSkeleton(meshSkeleton) : nullptr;
+        if (target == nullptr)
+        {
+            return nullptr;
+        }
+        if (mesh == nullptr || mesh == target || mesh->skeleton.bones.IsEmpty())
+        {
+            return &state->skin;
+        }
+        MeshPalette* palette = nullptr;
+        for (OwnerPtr<MeshPalette>& each : state->meshPalettes)
+        {
+            if (SameHandle(each->skeleton, meshSkeleton))
+            {
+                palette = each.Get();
+                break;
+            }
+        }
+        if (palette == nullptr)
+        {
+            // 처음 만난 메시 뼈대다. 여기서 한 번 잡는다.
+            state->meshPalettes.Add(MakeOwnerPtr<MeshPalette>());
+            palette = state->meshPalettes[state->meshPalettes.Size() - 1].Get();
+            palette->skeleton = meshSkeleton;
+        }
+        const ModelSkeleton& bones = mesh->skeleton;
+        const std::size_t count = bones.bones.Size();
+        if (palette->skeletonGeneration != mesh->dataGeneration || palette->targetGeneration != state->skeletonGeneration
+            || palette->skin.Size() != count)
+        {
+            palette->skeletonGeneration = mesh->dataGeneration;
+            palette->targetGeneration = state->skeletonGeneration;
+            palette->animatorBone.Resize(count);
+            palette->bindBone.Resize(count);
+            palette->skin.Resize(count);
+            const Bool mapped = false == mesh->boneMap.IsEmpty() && false == target->boneMap.IsEmpty();
+            for (std::size_t bone = 0; bone < count; ++bone)
+            {
+                const String& name = bones.bones[bone].name;
+                const std::string_view view(name.data(), name.size());
+                Int32 found = FindBone(target->skeleton, view);
+                if (found < 0 && mapped)
+                {
+                    const std::string_view profile = FindMappedProfile(mesh->boneMap, view);
+                    found = profile.empty() ? Int32(-1) : FindMappedBone(target->skeleton, target->boneMap, profile);
+                }
+                palette->animatorBone[bone] = found;
+                palette->bindBone[bone] = static_cast<Int32>(bone);
+                // 이어지지 않는 뼈는 이어진 가장 가까운 조상을 따른다(부모가 늘 앞에 있어 이미 풀렸다).
+                const Int32 parent = bones.bones[bone].parent;
+                if (found < 0 && parent >= 0 && static_cast<std::size_t>(parent.Get()) < bone)
+                {
+                    palette->animatorBone[bone] = palette->animatorBone[static_cast<std::size_t>(parent.Get())];
+                    palette->bindBone[bone] = palette->bindBone[static_cast<std::size_t>(parent.Get())];
+                }
+            }
+            palette->poseSerial = state->poseSerial - 1;
+        }
+        if (palette->poseSerial != state->poseSerial)
+        {
+            palette->poseSerial = state->poseSerial;
+            for (std::size_t bone = 0; bone < count; ++bone)
+            {
+                const Int32 at = palette->animatorBone[bone];
+                if (at >= 0 && static_cast<std::size_t>(at.Get()) < state->model.Size())
+                {
+                    const ModelBone& bind = bones.bones[static_cast<std::size_t>(palette->bindBone[bone].Get())];
+                    palette->skin[bone] = MultiplyMatrix4x4(state->model[static_cast<std::size_t>(at.Get())], bind.inverseBind);
+                }
+                else
+                {
+                    palette->skin[bone] = Matrix4x4{};
+                }
+            }
+        }
+        return &palette->skin;
+    }
+
+    UInt32 Animation3DSystem::SourceSkeletonGeneration(const AnimationClipData& clip) const
+    {
+        const SkeletonData* source = m_assets != nullptr && clip.skeletonAsset.generation != 0 ? m_assets->GetSkeleton(clip.skeletonAsset) : nullptr;
+        return source != nullptr ? source->dataGeneration : UInt32(0);
+    }
+
     AssetHandle Animation3DSystem::FindSkeleton(Canvas& canvas, const Component::Animator3D& animator) const
     {
         if (animator.skeleton.generation != 0)
@@ -175,17 +281,31 @@ namespace JBro::System
         return {};
     }
 
-    Bool Animation3DSystem::BindLayerClip(const State& state, AssetHandle clip, UInt32& generation, Array<Int32>& tracks)
+    Bool Animation3DSystem::BindLayerClip(const State& state, AssetHandle clip, UInt32& generation, Array<Int32>& tracks, RetargetBinding& retarget,
+        UInt32& sourceGeneration)
     {
         const SkeletonData* skeleton = m_assets != nullptr ? m_assets->GetSkeleton(state.skeleton) : nullptr;
         const AnimationClipData* data = m_assets != nullptr && clip.generation != 0 ? m_assets->GetAnimationClip(clip) : nullptr;
+        retarget.active = false;
         if (skeleton == nullptr || data == nullptr)
         {
             generation = 0;
+            sourceGeneration = 0;
             tracks.Clear();
             return false;
         }
-        BindClipTracks(skeleton->skeleton, data->animation, tracks);
+        sourceGeneration = SourceSkeletonGeneration(*data);
+        // 다른 뼈대에서 만든 클립이고 두 뼈대 모두 대응표가 있으면 쉬는 자세 차이를 보정해 옮긴다(D-468). 아니면 이름이 같은 뼈만 받는다(D-451 - 호환 뼈대).
+        const SkeletonData* source = data->skeletonAsset.generation != 0 ? m_assets->GetSkeleton(data->skeletonAsset) : nullptr;
+        if (source != nullptr && source != skeleton
+            && BindRetarget(source->skeleton, source->boneMap, skeleton->skeleton, skeleton->boneMap, data->animation, retarget))
+        {
+            tracks.Clear();
+        }
+        else
+        {
+            BindClipTracks(skeleton->skeleton, data->animation, tracks);
+        }
         generation = data->dataGeneration;
         return true;
     }
@@ -213,8 +333,8 @@ namespace JBro::System
         // 뼈대가 바뀌면 트랙과 마스크의 뼈 번호가 바뀐다 - 다시 묶는다.
         for (Layer& layer : state.layers)
         {
-            BindLayerClip(state, layer.clip, layer.clipGeneration, layer.tracks);
-            BindLayerClip(state, layer.fromClip, layer.fromGeneration, layer.fromTracks);
+            BindLayerClip(state, layer.clip, layer.clipGeneration, layer.tracks, layer.retarget, layer.sourceGeneration);
+            BindLayerClip(state, layer.fromClip, layer.fromGeneration, layer.fromTracks, layer.fromRetarget, layer.fromSourceGeneration);
             RebuildLayerMask(*data, layer);
         }
         ComputeBoneMatrices(data->skeleton, state.pose, state.model);
@@ -240,10 +360,10 @@ namespace JBro::System
             {
                 continue;
             }
-            // 클립이 다시 읽혔으면 다시 묶는다(드물다).
-            if (clip->dataGeneration != layer.clipGeneration)
+            // 클립이나 클립이 만들어진 뼈대가 다시 읽혔으면 다시 묶는다(드물다).
+            if (clip->dataGeneration != layer.clipGeneration || SourceSkeletonGeneration(*clip) != layer.sourceGeneration)
             {
-                BindLayerClip(state, layer.clip, layer.clipGeneration, layer.tracks);
+                BindLayerClip(state, layer.clip, layer.clipGeneration, layer.tracks, layer.retarget, layer.sourceGeneration);
             }
             const Float before = layer.time;
             layer.time = layer.time + step * layer.speed;
@@ -261,15 +381,19 @@ namespace JBro::System
             const Float time = WrapClipTime(layer.time, clip->animation.duration, clip->loop);
             // 덮어쓰기는 지금 자세에서 시작해 트랙이 닿는 뼈만 바꾼다 - 클립에 없는 뼈는 아래 레이어의 것이 남는다. 더하기는 쉬는 자세 기준의 차다.
             CopyPose(layer.mode == AnimatorLayerMode::Additive ? state.rest : state.pose, state.sample);
-            SampleClip(clip->animation, layer.tracks, time, state.sample);
+            SampleBound(*clip, layer.tracks, layer.retarget, time, state.sample);
             if (layer.fade > 0.0f && layer.fadeElapsed < layer.fade)
             {
                 const AnimationClipData* from = layer.fromClip.generation != 0 ? m_assets->GetAnimationClip(layer.fromClip) : nullptr;
                 if (from != nullptr)
                 {
+                    if (from->dataGeneration != layer.fromGeneration || SourceSkeletonGeneration(*from) != layer.fromSourceGeneration)
+                    {
+                        BindLayerClip(state, layer.fromClip, layer.fromGeneration, layer.fromTracks, layer.fromRetarget, layer.fromSourceGeneration);
+                    }
                     layer.fromTime = layer.fromTime + step * layer.speed;
                     CopyPose(layer.mode == AnimatorLayerMode::Additive ? state.rest : state.pose, state.blend);
-                    SampleClip(from->animation, layer.fromTracks, WrapClipTime(layer.fromTime, from->animation.duration, from->loop), state.blend);
+                    SampleBound(*from, layer.fromTracks, layer.fromRetarget, WrapClipTime(layer.fromTime, from->animation.duration, from->loop), state.blend);
                     // 앞 클립에서 새 클립으로 넘어가는 비율이다.
                     const Float t = layer.fadeElapsed / layer.fade;
                     const Array<Float> none;
@@ -294,6 +418,7 @@ namespace JBro::System
         }
         ComputeBoneMatrices(skeleton->skeleton, state.pose, state.model);
         ComputeSkinMatrices(skeleton->skeleton, state.model, state.skin);
+        ++state.poseSerial;
     }
 
     void Animation3DSystem::OnUpdate(Canvas& canvas, Float deltaTime)
@@ -353,7 +478,7 @@ namespace JBro::System
                     Layer& base = state->layers[0];
                     base.clip = animator.animationClips[static_cast<std::size_t>(start.Get())];
                     base.clipIndex = start;
-                    BindLayerClip(*state, base.clip, base.clipGeneration, base.tracks);
+                    BindLayerClip(*state, base.clip, base.clipGeneration, base.tracks, base.retarget, base.sourceGeneration);
                     base.time = 0.0f;
                     base.playing = true;
                     base.eventsFromStart = true;
@@ -501,6 +626,8 @@ namespace JBro::System
                     layer.fromClip = layer.clip;
                     layer.fromGeneration = layer.clipGeneration;
                     std::swap(layer.fromTracks, layer.tracks);
+                    std::swap(layer.fromRetarget, layer.retarget);
+                    layer.fromSourceGeneration = layer.sourceGeneration;
                     layer.fromTime = layer.time;
                     layer.fade = command.value;
                     layer.fadeElapsed = 0.0f;
@@ -512,7 +639,7 @@ namespace JBro::System
                 }
                 layer.clip = clip;
                 layer.clipIndex = command.clip;
-                BindLayerClip(state, clip, layer.clipGeneration, layer.tracks);
+                BindLayerClip(state, clip, layer.clipGeneration, layer.tracks, layer.retarget, layer.sourceGeneration);
                 layer.time = 0.0f;
                 layer.playing = true;
                 layer.eventsFromStart = true;
@@ -842,7 +969,7 @@ namespace JBro::System
         }
         Layer& target = state->layers[layer.Get()];
         target.clip = clip;
-        BindLayerClip(*state, clip, target.clipGeneration, target.tracks);
+        BindLayerClip(*state, clip, target.clipGeneration, target.tracks, target.retarget, target.sourceGeneration);
         target.time = 0.0f;
         target.playing = true;
         target.eventsFromStart = true;
@@ -883,9 +1010,11 @@ namespace JBro::System
         target.fromClip = target.clip;
         target.fromGeneration = target.clipGeneration;
         std::swap(target.fromTracks, target.tracks);
+        std::swap(target.fromRetarget, target.retarget);
+        target.fromSourceGeneration = target.sourceGeneration;
         target.fromTime = target.time;
         target.clip = clip;
-        BindLayerClip(*state, clip, target.clipGeneration, target.tracks);
+        BindLayerClip(*state, clip, target.clipGeneration, target.tracks, target.retarget, target.sourceGeneration);
         target.time = 0.0f;
         target.eventsFromStart = true;
         target.fade = seconds;

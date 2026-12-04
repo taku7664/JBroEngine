@@ -60,6 +60,8 @@ namespace JBro
     // 고른 소켓에 기즈모가 서서 끌어 옮긴다(손을 뗄 때 메타 커맨드 하나, 창의 스택). 소켓 추가는 고른 뼈에 뼈대 소켓을 단다.
     // **3d 뼈 마스크**(D-464): 계층의 `뼈 마스크` 머리 아래가 고른 뼈대의 마스크 목록이다(뼈대 메타의 `Masks`). 마스크를 고르면 뼈대 트리 줄 끝과 미리보기의 관절이 뼈마다의 가중치를 보이고,
     // 고른 뼈의 가중치를 고치거나 고른 뼈의 가지를 섞는 깊이로 채운다. 겹칠 클립을 고르면 미리보기의 레이어 1 에 그 클립을 그 마스크로 겹쳐 튼다(바탕 클립은 레이어 0).
+    // **4 휴머노이드 대응표**(D-468): 계층의 `휴머노이드` 줄이 고른 뼈대의 `BoneMap` 을 디테일 칸에 연다. 프로필 뼈(Godot 휴머노이드 56)마다 이 뼈대의 뼈를 고르고,
+    // 머리 끝 단추가 뼈 이름으로 다시 채우거나 모두 지운다. 한 번 고치기가 메타 커맨드 하나다. 한 뼈는 한 프로필 뼈에만 이어진다(다른 칸에 고르면 앞 칸에서 빠진다).
     class ModelEditorPanel final : public InstancePanel
     {
     public:
@@ -155,6 +157,16 @@ namespace JBro
         // 미리보기에서 고른 마스크로 레이어 1 에 겹쳐 트는 클립이다(-1 이면 겹치지 않는다). 마스크를 고르지 않으면 겹치지 않는다.
         Int32 GetOverlayClip() const { return m_overlayClip; }
         void SetOverlayClip(Int32 clip);
+        // ── 휴머노이드 대응표(D-468). 고른 뼈대 메타의 `BoneMap` 이다. 하나가 메타 커맨드 하나다. ──
+        const Array<ModelBoneMapping>& GetBoneMap() const { return m_boneMapDraft; }
+        // 그 프로필 뼈에 이은 이 뼈대의 뼈 번호다(-1 이면 잇지 않았다).
+        Int32 GetMappedBone(UInt32 profile) const;
+        // 그 프로필 뼈를 이 뼈대의 뼈에 잇는다. `bone` 이 -1 이면 뺀다. 같은 뼈를 다른 프로필 뼈가 쥐고 있었으면 거기서 뺀다.
+        Bool SetBoneMapping(UInt32 profile, Int32 bone);
+        // 뼈 이름으로 대응표를 다시 채운다(`AutoMapHumanoid`). 바뀐 것이 없으면 거짓이다.
+        Bool AutoMapBones();
+        Bool ClearBoneMap();
+        void ShowBoneMap() { m_focus = DetailFocus::BoneMap; }
 
         // 이벤트 표식의 화면 자리다(마지막으로 그린 것). 그리지 않았으면 거짓이다.
         Bool GetEventMarkerPosition(UInt32 index, Float& x, Float& y) const;
@@ -202,6 +214,7 @@ namespace JBro
         void DrawBoneDetails();
         void DrawSocketDetails();
         void DrawMaskDetails();
+        void DrawBoneMapDetails();
         void DrawClipDetails();
         void DrawViewport(Float height);
         void HandleCamera(Bool pointerHere);
@@ -237,6 +250,11 @@ namespace JBro
         // 고른 마스크를 고치는 메타 커맨드 하나다. `change` 는 그 마스크를 고친다.
         template <typename TChange>
         Bool EditSelectedMask(const char* name, TChange&& change);
+        // 대응표를 고치는 메타 커맨드 하나다. `change` 가 대응표를 고치고, 고친 뒤가 같으면 쓰지 않는다.
+        template <typename TChange>
+        Bool EditBoneMap(const char* name, TChange&& change);
+        // 프로필 뼈마다 이은 뼈 번호와 계층 줄의 글자를 초안에서 다시 짓는다.
+        void RebuildBoneMapBones();
 
         EditorApplication* m_editor = nullptr;
         AssetId m_model;
@@ -339,6 +357,15 @@ namespace JBro
         String m_appliedOverlayMask;
         Bool m_overlayMaskApplied = false;
         Array<const char*> m_clipNamePointers;
+        // 고른 뼈대의 대응표 초안(메타 차례)과, 프로필 뼈마다 이은 뼈 번호(초안이 바뀔 때만 짓는다)다.
+        Array<ModelBoneMapping> m_boneMapDraft;
+        Array<Int32> m_boneMapBones;
+        UInt32 m_boneMapCount = 0;
+        String m_boneMapLabel;
+        String m_boneMapCaption;
+        Array<const char*> m_boneMapChoices;
+        // 프로필 뼈 이름 중 가장 긴 것의 폭이다(처음 그릴 때 한 번 잰다).
+        Float m_boneMapLabelWidth = 0.0f;
         Widget::GizmoState m_gizmo;
         GizmoMode m_gizmoMode = GizmoMode::Translate;
         Float m_stripLeft = 0.0f;
@@ -377,6 +404,7 @@ namespace JBro
             Bone,
             Socket,
             Mask,
+            BoneMap,
             Clip
         };
         DetailFocus m_focus = DetailFocus::None;

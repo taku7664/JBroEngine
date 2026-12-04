@@ -196,6 +196,15 @@ namespace JBro
         Array<ModelMaskBone> bones;
     };
 
+    // **휴머노이드 대응표의 한 줄**(D-468, skeletal-plan §3.2)이다. 모델 `.jmeta` 의 `Skeleton/…` 항목 `BoneMap` 목록에 적힌다.
+    // `profile` 은 엔진 휴머노이드 프로필의 뼈 이름(Godot `SkeletonProfileHumanoid` 와 같은 56 개, `Hips`·`LeftUpperArm` 따위)이고 `bone` 은 이 뼈대의 뼈 이름이다.
+    // 원본의 뼈 이름은 바꾸지 않는다 - 이미 뼈 이름으로 적은 소켓·마스크가 그대로 산다. 대응표가 있는 두 뼈대 사이에서 클립을 옮길 때(리타기팅) 이것으로 뼈를 잇는다.
+    struct ModelBoneMapping
+    {
+        String profile;
+        String bone;
+    };
+
     // `.jmeta` 의 `Model.ImportOptions` 블록이다(D-391·D-392, model-import-plan §2.7). 모델 파일 하나(`.fbx .gltf .glb .obj`)의 옵션이고
     // 하위 메시·재질은 따로 옵션이 없다.
     struct ModelImportOptions

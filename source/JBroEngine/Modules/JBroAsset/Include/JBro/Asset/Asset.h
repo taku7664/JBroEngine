@@ -198,6 +198,8 @@ namespace JBro
         Array<ModelSocket> sockets;
         // 이 뼈대의 뼈 마스크다(모델 메타의 제 항목, D-464). 애니메이터의 레이어가 이름으로 고른다. 소켓과 같이 제자리 재로드로 바뀐다.
         Array<ModelBoneMask> masks;
+        // 휴머노이드 대응표다(모델 메타의 제 항목, D-468). 비면 이 뼈대는 리타기팅에 끼지 않는다(이름이 같은 뼈만 클립을 받는다).
+        Array<ModelBoneMapping> boneMap;
         UInt32 dataGeneration = 1;
     };
 
@@ -212,6 +214,10 @@ namespace JBro
         Array<ModelClipEvent> events;
         // 자르기 전 원본 애니메이션의 길이다(모델 에디터가 구간을 고칠 때 본다).
         Float sourceDuration = 0.0f;
+        // **클립이 만들어진 뼈대**(D-468)다. 같은 모델의 하위 Skeleton 가운데 트랙의 뼈 이름이 가장 많이 닿는 것이고, 모델에 뼈대가 없으면 비어 있다.
+        // 리타기팅이 원본의 쉬는 자세와 대응표를 여기서 읽는다. 메시처럼 클립이 그 뼈대를 잡고(`skeletonAsset`) 내려가거나 다시 읽히면 놓는다.
+        AssetId skeleton;
+        AssetHandle skeletonAsset;
         UInt32 dataGeneration = 1;
     };
 
@@ -462,7 +468,10 @@ namespace JBro
         // 새 옵션으로 시작한다.
         Bool ReadMeta(const AssetRecord& record, AssetMetaFile& meta);
         // 모델 메타에서 그 하위 에셋 항목의 소켓(D-460)과, `masks` 가 있으면 뼈 마스크(D-464)를 읽는다. 메타가 읽히지 않거나 항목이 없으면 비운다.
-        void ReadSubAssetSockets(const AssetRecord& record, Array<ModelSocket>& sockets, Array<ModelBoneMask>* masks = nullptr);
+        void ReadSubAssetSockets(const AssetRecord& record, Array<ModelSocket>& sockets, Array<ModelBoneMask>* masks = nullptr,
+            Array<ModelBoneMapping>* boneMap = nullptr);
+        // 클립의 트랙이 가장 많이 닿는 같은 모델의 뼈대다(D-468). 하나도 닿지 않으면 빈 아이디다. `decoded` 가 있으면 그 뼈대를, 없으면 패키지의 쿡된 뼈대를 본다.
+        AssetId FindClipSkeleton(const AssetRecord& clip, const AssetMetaFile& meta, const ModelData* decoded, const ModelAnimation& animation);
         void ForgetMeta(AssetId id);
         Table<AssetId, AssetMetaFile> m_metaCache;
         Bool BuildSprite(const AssetRecord& record, SpriteData& data);

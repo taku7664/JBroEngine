@@ -16474,6 +16474,123 @@ namespace
         std::filesystem::remove_all(root, code);
     }
 
+    // **모델 에디터의 휴머노이드 대응표**(D-468). 자동 대응이 뼈대 메타의 `BoneMap` 을 쓰고(창의 스택에 커맨드 하나), 칸 하나를 고르면 그 프로필 뼈만 바뀌며
+    // 같은 뼈를 다른 칸에 고르면 앞 칸에서 빠진다. 지우기와 되돌리기, 다시 읽힌 뼈대 자료의 대응표까지 본다. `JBRO_EDITOR_SHOT` 이 있으면 찍는다.
+    void TestTheModelEditorEditsTheBoneMap()
+    {
+        JBro::EditorApplication editor;
+        JBro::EditorApplicationConfig config;
+        config.windowVisible = false;
+        config.windowWidth = 1024;
+        config.windowHeight = 768;
+        if (false == editor.Initialize(config))
+        {
+            std::cout << "  [skip] no D3D12 device; the model editor bone map not verified" << std::endl;
+            return;
+        }
+        const std::filesystem::path root = std::filesystem::temp_directory_path() / "JBroBoneMapModelProbe";
+        std::error_code code;
+        std::filesystem::remove_all(root, code);
+        std::filesystem::create_directories(root / "Assets", code);
+        {
+            std::ofstream model(root / "Assets" / "rig.gltf", std::ios::binary);
+            model << TestModels::SkinnedGltf();
+        }
+        const std::filesystem::path projectPath = root / "Probe.jproject";
+        {
+            std::ofstream file(projectPath, std::ios::binary);
+            file << "Version: 1\nEngineVersion: 0.1.0\nFramework: 3D\nRootPath: .\n" << "AssetDirectory: Assets\n";
+        }
+        JBro::ProjectFileError error;
+        Check(editor.OpenProjectFile(projectPath.generic_string().c_str(), error), "the probe project must open");
+        Check(editor.EnableEditorUi({64, 48}), "the editor UI must turn on");
+        const JBro::AssetRecord* model = editor.GetAssetRegistry().FindByPath("rig.gltf");
+        Check(model != nullptr, "the skinned model is registered");
+        JBro::AssetId skeletonId;
+        if (model != nullptr)
+        {
+            JBro::Array<JBro::AssetId> parts;
+            editor.GetAssetRegistry().CollectOwned(model->id, parts);
+            for (const JBro::AssetId& id : parts)
+            {
+                skeletonId = editor.GetAssetRegistry().Find(id)->type == JBro::AssetType::Skeleton ? id : skeletonId;
+            }
+        }
+        Check(editor.OpenModelEditor(skeletonId), "the skeleton opens the model editor");
+        JBro::Array<JBro::EditorPanel*> panels;
+        editor.FindPanels("ModelEditor", panels);
+        auto* panel = panels.IsEmpty() ? nullptr : static_cast<JBro::ModelEditorPanel*>(panels[0]);
+        Check(panel != nullptr, "the model editor is open");
+        if (panel == nullptr)
+        {
+            return;
+        }
+        const auto tickUntil = [&](auto&& done, const char* what) {
+            for (JBro::Int32 frame = 0; frame < 600 && false == done(); ++frame)
+            {
+                Check(editor.Tick(Frame), "the editor must tick");
+            }
+            Check(done(), what);
+        };
+        tickUntil([&]() { return panel->GetBoneCount() == 2; }, "the skeleton loads");
+        JBro::AssetSystem* assets = editor.GetAssetSystem();
+        const JBro::AssetHandle held = assets->Load(skeletonId);
+        const std::filesystem::path metaPath = root / "Assets" / "rig.gltf.jmeta";
+        const auto readMeta = [&]() {
+            std::ifstream in(metaPath, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        const std::size_t editorUndo = editor.GetCommands().GetUndoCount();
+        // 프로필 차례: Root 0, Hips 1, Spine 2, Chest 3. 뼈대: Hip 0, Spine 1.
+        Check(panel->GetMappedBone(1) == -1 && panel->GetBoneMap().IsEmpty(), "a fresh skeleton has no bone map");
+
+        // 자동 대응: `Hip` 은 Hips 다.
+        panel->ShowBoneMap();
+        Check(panel->AutoMapBones(), "auto map writes a bone map");
+        Check(panel->GetCommands().GetUndoCount() == 1 && editor.GetCommands().GetUndoCount() == editorUndo, "as one command on the window's own stack");
+        Check(readMeta().find("BoneMap:") != std::string::npos, "into the skeleton's meta entry");
+        Check(panel->GetMappedBone(1) == 0, "Hip is mapped to Hips");
+        tickUntil([&]() {
+            const JBro::SkeletonData* skeleton = assets->GetSkeleton(held);
+            return skeleton != nullptr && false == skeleton->boneMap.IsEmpty();
+        }, "the skeleton reloads with the bone map");
+
+        // 칸 하나: Spine 을 Chest 에 고르면 Spine 칸에서 빠진다(한 뼈는 한 칸).
+        Check(panel->SetBoneMapping(2, 1), "Spine goes to the Spine slot");
+        Check(panel->GetMappedBone(2) == 1, "the window shows it at once");
+        Check(panel->SetBoneMapping(3, 1), "Spine moves to the Chest slot");
+        Check(panel->GetMappedBone(3) == 1 && panel->GetMappedBone(2) == -1 && panel->GetMappedBone(1) == 0, "it leaves the Spine slot and Hips stays");
+        Check(false == panel->SetBoneMapping(3, 1), "the same choice writes nothing");
+        Check(false == panel->SetBoneMapping(56, 0) && false == panel->SetBoneMapping(1, 2), "a profile or bone out of range is refused");
+        tickUntil([&]() {
+            const JBro::SkeletonData* skeleton = assets->GetSkeleton(held);
+            JBro::Bool chest = false;
+            if (skeleton != nullptr)
+            {
+                for (const JBro::ModelBoneMapping& mapping : skeleton->boneMap)
+                {
+                    chest = chest || (mapping.profile == "Chest" && mapping.bone == "Spine");
+                }
+            }
+            return chest && skeleton->boneMap.Size() == 2;
+        }, "the reloaded skeleton maps Spine to Chest only");
+        for (JBro::Int32 frame = 0; frame < 3; ++frame)
+        {
+            Check(editor.Tick(Frame), "the editor must draw the bone map");
+        }
+        SaveScreenshot(*editor.GetRenderer(), 1024, 768, "model_editor_bone_map");
+
+        // 지우고 되돌린다.
+        Check(panel->ClearBoneMap(), "the bone map is cleared");
+        Check(panel->GetBoneMap().IsEmpty() && false == panel->ClearBoneMap(), "an empty map has nothing to clear");
+        Check(panel->Undo(), "the window undoes the clearing");
+        tickUntil([&]() { return panel->GetMappedBone(3) == 1 && panel->GetMappedBone(1) == 0; }, "and the bone map comes back");
+        Check(editor.GetCommands().GetUndoCount() == editorUndo, "the model editor left the editor's own stack alone");
+        assets->Release(held);
+        editor.Shutdown();
+        std::filesystem::remove_all(root, code);
+    }
+
     // **애니메이터의 인스펙터**(D-459). 스킨 모델을 둔 3D 프로젝트에서 `Animator3D` 를 붙인 오브젝트를 고르면 인스펙터가 클립 목록 `animationClipIds` 를 보이고,
     // 그 원소는 `animationClipId` 로 읽혀 AnimationClip 만 고른다(소리의 별명 `clip` 이 아니다). 해석된 핸들 칸은 숨는다. `JBRO_EDITOR_SHOT` 이 있으면 찍는다.
     void TestTheAnimatorInspectorListsClips()
@@ -22846,6 +22963,7 @@ JBro::Int32 RunEditorApplicationTests()
     JBRO_CASE(TestTheModelEditorEditsClips());
     JBRO_CASE(TestTheModelEditorEditsSockets());
     JBRO_CASE(TestTheModelEditorEditsMasks());
+    JBRO_CASE(TestTheModelEditorEditsTheBoneMap());
     JBRO_CASE(TestTheEditorPreviewsGameLanguages());
     JBRO_CASE(TestScreenLayersInTheEditor());
     JBRO_CASE(TestTheEditorSaysWhatIsChosen());

@@ -1070,7 +1070,7 @@ namespace JBro
                 Log::Write(LogLevel::Warning, "asset", "%s: the cooked skeleton is damaged", record.relativePath.c_str());
                 return false;
             }
-            ReadSubAssetSockets(record, data.sockets, &data.masks);
+            ReadSubAssetSockets(record, data.sockets, &data.masks, &data.boneMap);
             return true;
         }
         const AssetRecord* model = OwnerModelOf(record);
@@ -1088,16 +1088,21 @@ namespace JBro
             return false;
         }
         data.skeleton = decoded->skeletons[sub->index.Get()];
-        ReadSubAssetSockets(record, data.sockets, &data.masks);
+        ReadSubAssetSockets(record, data.sockets, &data.masks, &data.boneMap);
         return true;
     }
 
-    void AssetSystem::ReadSubAssetSockets(const AssetRecord& record, Array<ModelSocket>& sockets, Array<ModelBoneMask>* masks)
+    void AssetSystem::ReadSubAssetSockets(const AssetRecord& record, Array<ModelSocket>& sockets, Array<ModelBoneMask>* masks,
+        Array<ModelBoneMapping>* boneMap)
     {
         sockets.Clear();
         if (masks != nullptr)
         {
             masks->Clear();
+        }
+        if (boneMap != nullptr)
+        {
+            boneMap->Clear();
         }
         AssetMetaFile meta;
         if (false == ReadMeta(record, meta))
@@ -1112,6 +1117,10 @@ namespace JBro
                 if (masks != nullptr)
                 {
                     *masks = meta.subAssets[index].masks;
+                }
+                if (boneMap != nullptr)
+                {
+                    *boneMap = meta.subAssets[index].boneMap;
                 }
                 return;
             }
@@ -1143,6 +1152,8 @@ namespace JBro
             ApplyModelClipSettings(source, entry, data.animation, data.loop, data.events);
             data.animation.name = record.name.empty() ? source.name : record.name;
             data.sourceDuration = source.duration;
+            data.skeleton = FindClipSkeleton(record, meta, nullptr, source);
+            data.skeletonAsset = data.skeleton.IsNull() ? AssetHandle{} : Load(data.skeleton);
             return true;
         }
         const AssetRecord* model = OwnerModelOf(record);
@@ -1164,7 +1175,75 @@ namespace JBro
         ApplyModelClipSettings(source, entry, data.animation, data.loop, data.events);
         data.animation.name = record.name;
         data.sourceDuration = source.duration;
+        // 클립이 만들어진 뼈대를 함께 잡는다(D-468). `Load` 가 같은 모델을 다시 읽어도 들고 있는 것을 쓰지만, 원본 참조는 여기서 끝낸다.
+        data.skeleton = FindClipSkeleton(record, meta, decoded, source);
+        data.skeletonAsset = data.skeleton.IsNull() ? AssetHandle{} : Load(data.skeleton);
         return true;
+    }
+
+    AssetId AssetSystem::FindClipSkeleton(const AssetRecord& clip, const AssetMetaFile& meta, const ModelData* decoded, const ModelAnimation& animation)
+    {
+        // 트랙의 뼈 이름이 몇 개 닿는가. 같으면 앞의 뼈대다.
+        const auto countHits = [&animation](const ModelSkeleton& skeleton)
+        {
+            UInt32 hits = 0;
+            for (const ModelAnimationTrack& track : animation.tracks)
+            {
+                for (const ModelBone& bone : skeleton.bones)
+                {
+                    if (bone.name == track.bone)
+                    {
+                        ++hits;
+                        break;
+                    }
+                }
+            }
+            return hits;
+        };
+        AssetId best;
+        UInt32 bestHits = 0;
+        if (decoded != nullptr)
+        {
+            const AssetRecord* model = OwnerModelOf(clip);
+            if (model == nullptr || m_registry == nullptr)
+            {
+                return {};
+            }
+            Array<ModelSubAsset> listed;
+            ListModelSubAssets(*decoded, listed);
+            for (std::size_t index = 0; index < decoded->skeletons.Size(); ++index)
+            {
+                const UInt32 hits = countHits(decoded->skeletons[index]);
+                if (hits > bestHits)
+                {
+                    bestHits = hits;
+                    best = FindModelSubAssetId(*m_registry, *model, listed, AssetType::Skeleton, index);
+                }
+            }
+            return best;
+        }
+        // 패키지: 메타의 뼈대 항목마다 쿡된 뼈대를 읽어 본다(D-466 의 블롭). 묶을 때 한 번이라 프레임 경로가 아니다.
+        for (const AssetSubEntry& entry : meta.subAssets)
+        {
+            AssetType type = AssetType::Unknown;
+            std::string_view name;
+            const AssetRecord* record = SplitSubAssetKey(entry.key, type, name) && type == AssetType::Skeleton && m_registry != nullptr
+                ? m_registry->Find(entry.id) : nullptr;
+            Array<std::byte> cooked;
+            ModelSkeleton skeleton;
+            if (record == nullptr || m_source == nullptr || false == m_source->Read(*record, AssetBlob::CookedSkeleton, cooked)
+                || false == ReadCookedSkeleton(cooked, skeleton))
+            {
+                continue;
+            }
+            const UInt32 hits = countHits(skeleton);
+            if (hits > bestHits)
+            {
+                bestHits = hits;
+                best = entry.id;
+            }
+        }
+        return best;
     }
 
     Bool AssetSystem::ReadLooseFile(std::string_view relativePath, Array<std::byte>& out) const
@@ -2036,13 +2115,16 @@ namespace JBro
                 AnimationClipData fresh;
                 if (false == job.decoded || record == nullptr || m_decodedModelId != job.record.id || false == ReadAnimationClip(*record, fresh))
                 {
+                    Release(fresh.skeletonAsset);
                     fresh = AnimationClipData{};
                 }
                 slot = FindSlot(m_animationClips, target.handle, AssetType::AnimationClip);
                 if (slot == nullptr)
                 {
+                    Release(fresh.skeletonAsset);
                     break;
                 }
+                Release(slot->data.skeletonAsset);
                 fresh.dataGeneration = slot->data.dataGeneration + 1;
                 slot->data = std::move(fresh);
                 slot->pending = false;
@@ -2858,9 +2940,12 @@ namespace JBro
             AnimationClipData fresh;
             if (false == ReadAnimationClip(*record, fresh))
             {
+                Release(fresh.skeletonAsset);
                 return false;
             }
             fresh.dataGeneration = clip->data.dataGeneration + 1;
+            // 클립이 잡은 원본 뼈대를 놓는다(D-468) - 새 자료가 다시 잡았다.
+            Release(clip->data.skeletonAsset);
             clip->data = std::move(fresh);
             return true;
         }
@@ -3024,21 +3109,23 @@ namespace JBro
                 ++freed;
             }
         }
+        // 클립이 먼저다 - 클립이 잡은 원본 뼈대(D-468)를 놓아야 아래 뼈대 순회에서 0 이 된다.
+        for (UInt32 index = 0; index < m_animationClips.slots.Size(); ++index)
+        {
+            Slot<AnimationClipData>& slot = m_animationClips.slots[index];
+            if (slot.occupied && slot.referenceCount == 0)
+            {
+                Release(slot.data.skeletonAsset);
+                Vacate(m_animationClips, index);
+                ++freed;
+            }
+        }
         for (UInt32 index = 0; index < m_skeletons.slots.Size(); ++index)
         {
             Slot<SkeletonData>& slot = m_skeletons.slots[index];
             if (slot.occupied && slot.referenceCount == 0)
             {
                 Vacate(m_skeletons, index);
-                ++freed;
-            }
-        }
-        for (UInt32 index = 0; index < m_animationClips.slots.Size(); ++index)
-        {
-            Slot<AnimationClipData>& slot = m_animationClips.slots[index];
-            if (slot.occupied && slot.referenceCount == 0)
-            {
-                Vacate(m_animationClips, index);
                 ++freed;
             }
         }

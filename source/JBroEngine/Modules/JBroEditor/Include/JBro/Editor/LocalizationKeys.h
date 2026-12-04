@@ -677,6 +677,19 @@ namespace JBro::LocKeys
     inline constexpr const char* ModelEditorOverlayClip = "model_editor.overlay_clip";
     inline constexpr const char* ModelEditorOverlayClipTooltip = "model_editor.overlay_clip_tooltip";
     inline constexpr const char* ModelEditorRemoveMask = "model_editor.remove_mask";
+    // 휴머노이드 뼈 대응표(D-468).
+    inline constexpr const char* ModelEditorHumanoid = "model_editor.humanoid";
+    inline constexpr const char* ModelEditorBoneMap = "model_editor.bone_map";
+    inline constexpr const char* ModelEditorAutoMapTooltip = "model_editor.auto_map_tooltip";
+    inline constexpr const char* ModelEditorClearBoneMap = "model_editor.clear_bone_map";
+    inline constexpr const char* ModelEditorBoneMapHint = "model_editor.bone_map_hint";
+    inline constexpr const char* ModelEditorGroupBody = "model_editor.group_body";
+    inline constexpr const char* ModelEditorGroupLeftArm = "model_editor.group_left_arm";
+    inline constexpr const char* ModelEditorGroupLeftHand = "model_editor.group_left_hand";
+    inline constexpr const char* ModelEditorGroupRightArm = "model_editor.group_right_arm";
+    inline constexpr const char* ModelEditorGroupRightHand = "model_editor.group_right_hand";
+    inline constexpr const char* ModelEditorGroupLeftLeg = "model_editor.group_left_leg";
+    inline constexpr const char* ModelEditorGroupRightLeg = "model_editor.group_right_leg";
     // 다시 짠 배치(D-465): 디테일 칸.
     inline constexpr const char* ModelEditorParent = "model_editor.parent";
     inline constexpr const char* ModelEditorNoSelection = "model_editor.no_selection";

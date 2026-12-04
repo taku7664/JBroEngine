@@ -29,6 +29,7 @@
 #include <JBro/Framework3D/Component/MeshRenderer3D.h>
 #include <JBro/Framework3D/Component/Transform3D.h>
 #include <JBro/Framework3DSystem/Animation/AnimationPose.h>
+#include <JBro/Framework3DSystem/Animation/HumanoidProfile.h>
 #include <JBro/Framework3DSystem/Framework3D.h>
 #include <JBro/Framework3DSystem/Math3DMatrix.h>
 #include <JBro/Framework3DSystem/System/Animation3DSystem.h>
@@ -997,6 +998,25 @@ namespace JBro
             }
         }
 
+        // ── 휴머노이드 대응표 ──
+        const Bool humanoidOpen = Widget::CollapsingSection(Loc::TextOr(LocKeys::ModelEditorHumanoid, "Humanoid"), true, true);
+        {
+            Widget::TrailingButtons buttons;
+            if (buttons.Icon("##auto_map", Icons::AutoMap, Loc::TextOr(LocKeys::ModelEditorAutoMapTooltip, "find the humanoid bones again from the bone names"),
+                    m_skeleton < 0 || m_boneNames.IsEmpty()))
+            {
+                AutoMapBones();
+                m_focus = DetailFocus::BoneMap;
+            }
+        }
+        if (humanoidOpen && m_skeleton >= 0)
+        {
+            if (Widget::SelectableRow(m_boneMapLabel.c_str(), m_focus == DetailFocus::BoneMap))
+            {
+                m_focus = DetailFocus::BoneMap;
+            }
+        }
+
         // ── 애니메이션 ──
         const Bool clipsOpen = Widget::CollapsingSection(Loc::TextOr(LocKeys::ModelEditorClips, "Animations"), true, true);
         {
@@ -1139,6 +1159,10 @@ namespace JBro
         else if (focus == DetailFocus::Mask && m_selectedMask >= 0)
         {
             DrawMaskDetails();
+        }
+        else if (focus == DetailFocus::BoneMap && m_skeleton >= 0)
+        {
+            DrawBoneMapDetails();
         }
         else if (focus == DetailFocus::Clip && m_clip >= 0)
         {
@@ -1723,6 +1747,7 @@ namespace JBro
         m_masksRevision = revision;
         m_masksGeneration = generation;
         m_maskDraft.Clear();
+        m_boneMapDraft.Clear();
         ++m_masksVersion;
         AssetSystem* assets = m_editor->GetAssetSystem();
         const AssetRecord* model = m_editor->GetAssetRegistry().Find(m_model);
@@ -1736,6 +1761,7 @@ namespace JBro
                 if (entry.id == owner)
                 {
                     m_maskDraft = entry.masks;
+                    m_boneMapDraft = entry.boneMap;
                 }
             }
         }
@@ -1753,6 +1779,140 @@ namespace JBro
             }
         }
         SelectMask(keep);
+        RebuildBoneMapBones();
+    }
+
+    void ModelEditorPanel::RebuildBoneMapBones()
+    {
+        m_boneMapBones.Clear();
+        m_boneMapCount = 0;
+        for (UInt32 profile = 0; profile < HumanoidBoneCount; ++profile)
+        {
+            const std::string_view wanted = HumanoidBoneName(profile);
+            Int32 bone = -1;
+            for (const ModelBoneMapping& mapping : m_boneMapDraft)
+            {
+                if (bone < 0 && std::string_view(mapping.profile.data(), mapping.profile.size()) == wanted)
+                {
+                    bone = FindBone(mapping.bone);
+                }
+            }
+            m_boneMapBones.Add(bone);
+            m_boneMapCount += bone >= 0 ? 1u : 0u;
+        }
+        m_boneMapCaption = String(std::to_string(m_boneMapCount.Get()).c_str());
+        m_boneMapCaption += " / ";
+        m_boneMapCaption += String(std::to_string(HumanoidBoneCount.Get()).c_str());
+        m_boneMapLabel = Icons::Humanoid;
+        m_boneMapLabel += "  ";
+        m_boneMapLabel += Loc::TextOr(LocKeys::ModelEditorBoneMap, "Bone Map");
+        m_boneMapLabel += "  ";
+        m_boneMapLabel += m_boneMapCaption;
+    }
+
+    Int32 ModelEditorPanel::GetMappedBone(UInt32 profile) const
+    {
+        return profile.Get() < m_boneMapBones.Size() ? m_boneMapBones[profile.Get()] : Int32(-1);
+    }
+
+    template <typename TChange>
+    Bool ModelEditorPanel::EditBoneMap(const char* name, TChange&& change)
+    {
+        if (m_skeleton < 0)
+        {
+            return false;
+        }
+        Array<ModelBoneMapping> edited = m_boneMapDraft;
+        change(edited);
+        Bool same = edited.Size() == m_boneMapDraft.Size();
+        for (std::size_t index = 0; same && index < edited.Size(); ++index)
+        {
+            same = edited[index].profile == m_boneMapDraft[index].profile && edited[index].bone == m_boneMapDraft[index].bone;
+        }
+        if (same)
+        {
+            return false;
+        }
+        const Bool done = EditSubEntry(name, m_skeletonIds[static_cast<std::size_t>(m_skeleton.Get())], [&](AssetSubEntry& entry) {
+            entry.boneMap = edited;
+            return true;
+        });
+        if (done)
+        {
+            // 다시 읽히기 전에도 칸과 계층 줄이 새 값을 보인다.
+            m_boneMapDraft = edited;
+            RebuildBoneMapBones();
+        }
+        return done;
+    }
+
+    Bool ModelEditorPanel::SetBoneMapping(UInt32 profile, Int32 bone)
+    {
+        if (profile >= HumanoidBoneCount || bone >= static_cast<Int32>(m_boneNames.Size()))
+        {
+            return false;
+        }
+        const std::string_view name = HumanoidBoneName(profile);
+        const String profileName(name.data(), name.size());
+        const String boneName = bone >= 0 ? m_boneNames[static_cast<std::size_t>(bone.Get())] : String();
+        return EditBoneMap("Set Bone Mapping", [&](Array<ModelBoneMapping>& map) {
+            // 프로필 뼈마다 한 칸이고, 한 뼈는 한 칸에만 있다. 프로필에 없는 이름은 뒤에 그대로 둔다.
+            Array<String> slots;
+            slots.Resize(HumanoidBoneCount.Get());
+            Array<ModelBoneMapping> others;
+            for (const ModelBoneMapping& mapping : map)
+            {
+                const Int32 at = FindHumanoidBone(std::string_view(mapping.profile.data(), mapping.profile.size()));
+                if (at < 0)
+                {
+                    others.Add(mapping);
+                }
+                else if (slots[static_cast<std::size_t>(at.Get())].empty())
+                {
+                    slots[static_cast<std::size_t>(at.Get())] = mapping.bone;
+                }
+            }
+            for (String& slot : slots)
+            {
+                if (false == boneName.empty() && slot == boneName)
+                {
+                    slot.clear();
+                }
+            }
+            slots[profile.Get()] = boneName;
+            map.Clear();
+            for (UInt32 at = 0; at < HumanoidBoneCount; ++at)
+            {
+                if (false == slots[at.Get()].empty())
+                {
+                    const std::string_view each = HumanoidBoneName(at);
+                    map.Add(ModelBoneMapping{String(each.data(), each.size()), slots[at.Get()]});
+                }
+            }
+            for (const ModelBoneMapping& mapping : others)
+            {
+                map.Add(mapping);
+            }
+        });
+    }
+
+    Bool ModelEditorPanel::AutoMapBones()
+    {
+        const SkeletonData* skeleton = GetSkeletonData();
+        if (skeleton == nullptr)
+        {
+            return false;
+        }
+        return EditBoneMap("Auto Map Bones", [&](Array<ModelBoneMapping>& map) {
+            AutoMapHumanoid(skeleton->skeleton, map);
+        });
+    }
+
+    Bool ModelEditorPanel::ClearBoneMap()
+    {
+        return EditBoneMap("Clear Bone Map", [](Array<ModelBoneMapping>& map) {
+            map.Clear();
+        });
     }
 
     template <typename TChange>
@@ -1933,6 +2093,97 @@ namespace JBro
     void ModelEditorPanel::SetOverlayClip(Int32 clip)
     {
         m_overlayClip = clip >= 0 && clip < static_cast<Int32>(m_clipIds.Size()) ? clip : Int32(-1);
+    }
+
+    void ModelEditorPanel::DrawBoneMapDetails()
+    {
+        Widget::DetailHeading(Icons::Humanoid, Loc::TextOr(LocKeys::ModelEditorBoneMap, "Bone Map"), m_boneMapCaption.c_str());
+        Bool autoMap = false;
+        Bool clear = false;
+        {
+            Widget::TrailingButtons buttons;
+            clear = buttons.Icon("##clear_bone_map", Icons::Eraser, Loc::TextOr(LocKeys::ModelEditorClearBoneMap, "Clear Bone Map"), m_boneMapDraft.IsEmpty());
+            autoMap = buttons.Icon("##auto_map_detail", Icons::AutoMap, Loc::TextOr(LocKeys::ModelEditorAutoMapTooltip, "find the humanoid bones again from the bone names"),
+                m_boneNames.IsEmpty());
+        }
+        Widget::WrappedHintText(Loc::TextOr(LocKeys::ModelEditorBoneMapHint, "to play another model's animations on this model, both skeletons need a bone map"));
+        m_boneMapChoices.Clear();
+        m_boneMapChoices.Add(Loc::TextOr(LocKeys::InspectorNoSocket, "(none)"));
+        for (const String& name : m_boneNames)
+        {
+            m_boneMapChoices.Add(name.c_str());
+        }
+        // 무리마다 접는 칸이다. 손가락(서른 칸)은 처음에 접어 둔다.
+        struct GroupRow
+        {
+            HumanoidGroup group;
+            const char* key;
+            const char* fallback;
+            Bool open;
+        };
+        constexpr GroupRow groups[] = {
+            {HumanoidGroup::Body, LocKeys::ModelEditorGroupBody, "Body", true},
+            {HumanoidGroup::LeftArm, LocKeys::ModelEditorGroupLeftArm, "Left Arm", true},
+            {HumanoidGroup::RightArm, LocKeys::ModelEditorGroupRightArm, "Right Arm", true},
+            {HumanoidGroup::LeftLeg, LocKeys::ModelEditorGroupLeftLeg, "Left Leg", true},
+            {HumanoidGroup::RightLeg, LocKeys::ModelEditorGroupRightLeg, "Right Leg", true},
+            {HumanoidGroup::LeftHand, LocKeys::ModelEditorGroupLeftHand, "Left Hand", false},
+            {HumanoidGroup::RightHand, LocKeys::ModelEditorGroupRightHand, "Right Hand", false},
+        };
+        // 무리마다 표가 따로라 이름 칸 폭을 하나로 준다 - 모든 프로필 뼈 이름 중 가장 긴 것이되 칸의 절반을 넘지 않는다.
+        if (false == (m_boneMapLabelWidth > 0.0f))
+        {
+            for (UInt32 profile = 0; profile < HumanoidBoneCount; ++profile)
+            {
+                const std::string_view name = HumanoidBoneName(profile);
+                const Float width = ImGui::CalcTextSize(name.data(), name.data() + name.size()).x;
+                m_boneMapLabelWidth = width > m_boneMapLabelWidth ? width : m_boneMapLabelWidth;
+            }
+            m_boneMapLabelWidth += ImGui::GetStyle().ItemSpacing.x * 2.0f;
+        }
+        const Float half = ImGui::GetContentRegionAvail().x * 0.5f;
+        const Float labelWidth = m_boneMapLabelWidth < half ? m_boneMapLabelWidth : half;
+        Int32 changedProfile = -1;
+        Int32 changedBone = -1;
+        for (const GroupRow& row : groups)
+        {
+            const Widget::IdScope groupScope(static_cast<Int32>(static_cast<std::uint8_t>(row.group)));
+            if (false == Widget::CollapsingSection(Loc::TextOr(row.key, row.fallback), row.open))
+            {
+                continue;
+            }
+            Widget::FormLayout layout("##bone_map", 4.0f, ImVec2(2.0f, 1.0f), labelWidth);
+            for (UInt32 profile = 0; profile < HumanoidBoneCount; ++profile)
+            {
+                if (HumanoidBoneGroup(profile) != row.group)
+                {
+                    continue;
+                }
+                // 이름은 프로필 뼈 이름 그대로다(번역하지 않는 이름).
+                layout.Row(Widget::FieldLabel(HumanoidBoneName(profile).data()), [&]() {
+                    const Widget::IdScope scope(static_cast<Int32>(profile));
+                    Int32 current = GetMappedBone(profile) + 1;
+                    if (Widget::FilterCombo("##bone_map_bone", ArrayView<const char* const>(m_boneMapChoices.Data(), m_boneMapChoices.Size()), current).Draw())
+                    {
+                        changedProfile = static_cast<Int32>(profile);
+                        changedBone = current - 1;
+                    }
+                });
+            }
+        }
+        // 커맨드는 칸을 다 그린 뒤다 - 실행하면 초안이 바뀐다.
+        if (clear)
+        {
+            ClearBoneMap();
+        }
+        else if (autoMap)
+        {
+            AutoMapBones();
+        }
+        else if (changedProfile >= 0)
+        {
+            SetBoneMapping(static_cast<UInt32>(changedProfile), changedBone);
+        }
     }
 
     void ModelEditorPanel::DrawMaskDetails()

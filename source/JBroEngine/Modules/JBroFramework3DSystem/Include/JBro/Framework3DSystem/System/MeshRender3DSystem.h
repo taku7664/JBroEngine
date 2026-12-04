@@ -31,7 +31,7 @@ namespace JBro::System
         void SetMeshMaterialLibrary(MeshMaterialLibrary* library);
         // **스킨 메시**(D-458). 메시가 스킨이면 자기나 가장 가까운 조상의 `Animator3D` 의 스키닝 행렬로 그리고, 자리는 그 애니메이터 오브젝트의 것이다.
         // 둘 중 하나가 없으면 스킨 메시도 쉬는 자세다.
-        void SetAnimation(AssetSystem* assets, const Animation3DSystem* animation);
+        void SetAnimation(AssetSystem* assets, Animation3DSystem* animation);
         void ExtractRenderWorld(Canvas& canvas);
 
     protected:
@@ -43,6 +43,6 @@ namespace JBro::System
         MaterialLibrary* m_materialLibrary = nullptr;
         MeshMaterialLibrary* m_meshMaterials = nullptr;
         AssetSystem* m_assets = nullptr;
-        const Animation3DSystem* m_animation = nullptr;
+        Animation3DSystem* m_animation = nullptr;
     };
 }

@@ -42,7 +42,7 @@ namespace JBro::System
         m_meshMaterials = library;
     }
 
-    void MeshRender3DSystem::SetAnimation(AssetSystem* assets, const Animation3DSystem* animation)
+    void MeshRender3DSystem::SetAnimation(AssetSystem* assets, Animation3DSystem* animation)
     {
         m_assets = assets;
         m_animation = animation;
@@ -120,7 +120,8 @@ namespace JBro::System
                     {
                         continue;
                     }
-                    const Array<Matrix4x4>* skin = m_animation->FindSkinMatrices(animator->GetInstanceId());
+                    // 메시의 뼈대가 애니메이터와 다르면 이름·대응표로 이은 행렬이다(D-468).
+                    const Array<Matrix4x4>* skin = m_animation->FindSkinMatrices(animator->GetInstanceId(), meshData->skeletonAsset);
                     const auto* place = canvas.FindComponentRaw<Component::Transform3D>(at);
                     if (skin != nullptr && place != nullptr && place->worldValid)
                     {

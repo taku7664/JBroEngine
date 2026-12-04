@@ -296,6 +296,31 @@ namespace JBro
                             return Fail(error, document.GetLine(masksNode), message.c_str());
                         }
                     }
+                    // 휴머노이드 대응표(D-468). 뼈대만 든다.
+                    const UInt32 boneMapNode = document.Find(item, "BoneMap");
+                    if (boneMapNode != YamlDocument::InvalidNode)
+                    {
+                        if (subType != AssetType::Skeleton)
+                        {
+                            return Fail(error, document.GetLine(boneMapNode), "only a Skeleton sub-asset has BoneMap");
+                        }
+                        ReflectedYamlError reflected;
+                        if (false == ReadReflectedValue(document, boneMapNode, TypeDescriptorOf<Array<ModelBoneMapping>>::Get(), &entry.boneMap, reflected))
+                        {
+                            String message = "BoneMap could not be read";
+                            if (false == reflected.fieldName.empty())
+                            {
+                                message.append(" at ");
+                                message.append(reflected.fieldName);
+                            }
+                            if (false == reflected.message.empty())
+                            {
+                                message.append(": ");
+                                message.append(reflected.message);
+                            }
+                            return Fail(error, document.GetLine(boneMapNode), message.c_str());
+                        }
+                    }
                     // 클립 설정(D-462). 애니메이션만 든다.
                     const UInt32 clipNode = document.Find(item, "Clip");
                     if (clipNode != YamlDocument::InvalidNode)
@@ -489,6 +514,17 @@ namespace JBro
                             return false;
                         }
                         if (false == WriteReflectedValue(writer, "Masks", TypeDescriptorOf<Array<ModelBoneMask>>::Get(), &entry.masks, error))
+                        {
+                            return false;
+                        }
+                    }
+                    if (false == entry.boneMap.IsEmpty())
+                    {
+                        if (subType != AssetType::Skeleton)
+                        {
+                            return false;
+                        }
+                        if (false == WriteReflectedValue(writer, "BoneMap", TypeDescriptorOf<Array<ModelBoneMapping>>::Get(), &entry.boneMap, error))
                         {
                             return false;
                         }

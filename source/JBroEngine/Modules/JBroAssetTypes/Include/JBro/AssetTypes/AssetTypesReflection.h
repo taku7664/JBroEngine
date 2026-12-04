@@ -169,6 +169,24 @@ namespace JBro
         }
     };
 
+    // 모델 `.jmeta` 의 뼈대 항목 `BoneMap` 원소다(D-468). 필드 이름이 파일의 키다.
+    template <>
+    struct TypeDescriptorOf<ModelBoneMapping>
+    {
+        static const TypeDescriptor& Get()
+        {
+            static const FieldEntry entries[] =
+            {
+                MakeFieldEntry<&ModelBoneMapping::profile>(),
+                MakeFieldEntry<&ModelBoneMapping::bone>(),
+            };
+            static const StaticPropertyTable<2> fields { entries };
+            static const TypeDescriptor descriptor =
+                MakeStructTypeDescriptor<ModelBoneMapping>("JBro.ModelBoneMapping", fields.Get());
+            return descriptor;
+        }
+    };
+
     // 모델 `.jmeta` 의 `Clip.Events` 원소와 `Clip` 블록이다(D-462). 필드 이름이 파일의 키다.
     template <>
     struct TypeDescriptorOf<ModelClipEvent>
